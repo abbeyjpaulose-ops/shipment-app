@@ -4,6 +4,7 @@ import Profile from '../models/Profile.js';
 import Branch from '../models/Branch.js';
 import User from '../models/User.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
+import { isCompanyAssignableRole } from '../services/roles.js';
 
 const router = express.Router();
 const PROFILE_PUBLIC_FIELDS = '_id GSTIN_ID email username role phoneNumber originLocId originLocIds isSuperAdminProvisioned createdAt updatedAt';
@@ -99,6 +100,9 @@ router.post('/', async (req, res) => {
     if (!email || !username || !password) {
       return res.status(400).json({ message: 'email, username, and password are required' });
     }
+    if (!isCompanyAssignableRole(role)) {
+      return res.status(403).json({ message: 'That role cannot be assigned from company settings' });
+    }
 
     const existing = await Profile.findOne({ email });
     if (existing) return res.status(409).json({ message: 'User already exists for this email' });
@@ -148,7 +152,13 @@ router.put('/:id', async (req, res) => {
     const update = {};
     if (req.body.email !== undefined) update.email = normalizeEmail(req.body.email);
     if (req.body.username !== undefined) update.username = normalizeUsername(req.body.username);
-    if (req.body.role !== undefined) update.role = normalizeText(req.body.role) || 'user';
+    if (req.body.role !== undefined) {
+      const requestedRole = normalizeText(req.body.role) || 'user';
+      if (!isCompanyAssignableRole(requestedRole)) {
+        return res.status(403).json({ message: 'That role cannot be assigned from company settings' });
+      }
+      update.role = requestedRole;
+    }
     if (req.body.phoneNumber !== undefined) update.phoneNumber = normalizeText(req.body.phoneNumber);
 
     const role = update.role;

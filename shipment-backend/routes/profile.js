@@ -3,6 +3,7 @@ import Profile from '../models/Profile.js';
 import User from '../models/User.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
+import { isCompanyAssignableRole } from '../services/roles.js';
 
 const router = express.Router();
 const PROFILE_PUBLIC_FIELDS = '_id GSTIN_ID email username role phoneNumber businessType originLocId originLocIds isSuperAdminProvisioned createdAt updatedAt';
@@ -313,6 +314,10 @@ router.put('/:id', requireAuth, async (req, res) => {
     const requesterUserId = Number(req.user?.userId);
     if (!isAdmin && requesterUserId !== profileId) {
       return res.status(403).json({ message: 'Profile access denied' });
+    }
+
+    if (req.body?.role !== undefined && !isCompanyAssignableRole(req.body.role || 'user')) {
+      return res.status(403).json({ message: 'That role cannot be assigned from company settings' });
     }
 
     const update = pickProfileUpdate(req.body, {
