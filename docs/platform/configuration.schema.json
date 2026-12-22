@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/platform/configuration.schema.json",
+  "title": "Tenant configuration (draft v0)",
+  "description": "Per-company settings that turn the shared core into a client-specific workflow. Draft derived from the current shipment-app; fixed options only, no code.",
+  "type": "object",
+  "required": ["schemaVersion", "tenant", "locations", "workflow", "consignment"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "0.1.0" },
+
+    "tenant": {
+      "type": "object",
+      "required": ["name", "gstin", "country", "currency", "fiscalYearStartMonth"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "gstin": { "type": "string", "pattern": "^[0-9A-Z]{15}$" },
+        "country": { "type": "string", "enum": ["IN"] },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "fiscalYearStartMonth": { "type": "integer", "minimum": 1, "maximum": 12, "default": 4 },
+        "defaultTaxPercent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "defaultCreditDays": { "type": "integer", "minimum": 0 },
+        "invoiceNumbering": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "serialScope": { "type": "string", "enum": ["company", "branch"], "default": "company" },
+            "billingCategories": { "type": "array", "items": { "type": "string", "enum": ["B", "C"] }, "uniqueItems": true, "default": ["B", "C"] }
+          }
+        }
+      }
+    },
+
+    "locations": {
+      "type": "object",
+      "required": ["types"],
+      "additionalProperties": false,
+      "properties": {
+        "types": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["branch", "hub"] },
+          "description": "Which location types this client uses. 'hub' adds transit routing."
+        },
+        "consignmentPrefixRequired": { "type": "boolean", "default": true }
+      }
+    },
+
+    "roles": {
+      "type": "array",
+      "description": "Roles available inside the tenant. Company admins may assign only roles listed here, never platform roles.",
+      "items": {
+        "type": "object",
+        "required": ["key", "label", "scope"],
+        "additionalProperties": false,
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$" },
+          "label": { "type": "string" },
+          "scope": { "type": "string", "enum": ["all-locations", "assigned-locations"] },
+          "permissions": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["consignment.create", "consignment.edit", "consignment.delete", "invoice.generate", "invoice.cancel", "payment.record", "payment.void", "manifest.manage", "reports.view", "settings.manage"] },
+            "uniqueItems": true
+          }
+        }
+      },
+      "default": [
+        { "key": "admin", "label": "Admin", "scope": "all-locations", "permissions": ["settings.manage", "consignment.create", "consignment.edit", "consignment.delete", "invoice.generate", "invoice.cancel", "payment.record", "payment.void", "manifest.manage", "reports.view"] },
+        { "key": "user", "label": "User", "scope": "assigned-locations", "permissions": ["consignment.create", "consignment.edit"] }
+      ]
+    },
+
+    "workflow": {
+      "type": "object",
+      "description": "The consignment lifecycle as a state machine. Transitions not listed here are rejected by the server.",
+      "required": ["states", "initialState", "transitions"],
+      "additionalProperties": false,
+      "properties": {
+        "states": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" }
+        },
+        "initialState": { "type": "string" },
+        "terminalStates": { "type": "array", "items": { "type": "string" }, "uniqueItems": true, "default": [] },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "to"],
+            "additionalProperties": false,
+            "properties": {
+              "from": { "type": "string" },
+              "to": { "type": "string" },
+              "requiredRoles": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+              "requiredFields": { "type": "array", "items": { "type": "string" }, "uniqueItems": true, "description": "Custom or core field keys that must be filled before this move." },
+              "hook": { "type": "string", "description": "Optional named hook from the core (see extension points). Custom code only." },
+              "description": { "type": "string", "description": "Human-readable note shown to the client in the setup review." }
+            }
+          }
+        }
+      },
+      "default": {
+        "states": ["pending", "scheduled", "in_transit", "delivered", "delivery_failed", "returned_to_origin", "invoiced", "cancelled"],
+        "initialState": "pending",
+        "terminalStates": ["cancelled"],
+        "transitions": [
+          { "from": "pending", "to": "scheduled" },
+          { "from": "scheduled", "to": "in_transit" },
+          { "from": "in_transit", "to": "delivered", "requiredFields": ["pod"] },
+          { "from": "in_transit", "to": "delivery_failed", "requiredFields": ["pod", "failureReason"], "description": "POD with outcome 'failed' and a reason from deliveryFailureReasons." },
+          { "from": "delivery_failed", "to": "in_transit", "description": "Reattempt. Must be put on a new manifest." },
+          { "from": "delivery_failed", "to": "returned_to_origin", "requiredRoles": ["admin"] },
+          { "from": "delivery_failed", "to": "cancelled", "requiredRoles": ["admin"] },
+          { "from": "returned_to_origin", "to": "invoiced", "requiredRoles": ["admin"], "description": "Only if return or failure charges apply." },
+          { "from": "returned_to_origin", "to": "cancelled", "requiredRoles": ["admin"] },
+          { "from": "delivered", "to": "invoiced", "requiredRoles": ["admin"] },
+          { "from": "pending", "to": "cancelled", "requiredRoles": ["admin"] }
+        ]
+      }
+    },
+
+    "consignment": {
+      "type": "object",
+      "required": ["paymentModes", "rateUnits"],
+      "additionalProperties": false,
+      "properties": {
+        "paymentModes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["to_pay", "paid", "account_credit", "credit"] },
+          "default": ["to_pay", "paid", "account_credit"]
+        },
+        "rateUnits": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["number", "kg", "volume_cm3"] },
+          "default": ["number", "kg", "volume_cm3"]
+        },
+        "chargeTypes": {
+          "type": "array",
+          "description": "Extra charges per consignment. Replaces the fixed odc/unloading/docket/other/ccc set.",
+          "items": {
+            "type": "object",
+            "required": ["key", "label"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" },
+              "label": { "type": "string" },
+              "taxable": { "type": "boolean", "default": true },
+              "appliesTo": { "type": "string", "enum": ["consignment", "invoice"], "default": "consignment" }
+            }
+          },
+          "default": [
+            { "key": "odc", "label": "ODC", "taxable": true },
+            { "key": "unloading", "label": "Unloading", "taxable": true },
+            { "key": "docket", "label": "Docket", "taxable": true },
+            { "key": "ccc", "label": "CCC", "taxable": true },
+            { "key": "other", "label": "Other", "taxable": true }
+          ]
+        },
+        "discounts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "consignorDiscountAllowed": { "type": "boolean", "default": true }
+          }
+        },
+        "ewayBill": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": { "type": "boolean", "default": true },
+            "thresholdInr": { "type": "number", "minimum": 0, "default": 50000, "description": "Goods value above which an e-way bill is required." }
+          }
+        }
+      }
+    },
+
+    "customFields": {
+      "type": "array",
+      "description": "Extra fields the client needs. Stored in each record's customFields object; never change the core schema.",
+      "items": {
+        "type": "object",
+        "required": ["key", "label", "entity", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" },
+          "label": { "type": "string", "minLength": 1 },
+          "entity": { "type": "string", "enum": ["consignment", "party", "location", "invoice", "payment"] },
+          "type": { "type": "string", "enum": ["text", "number", "date", "boolean", "select", "phone", "gstin", "pincode"] },
+          "required": { "type": "boolean", "default": false },
+          "options": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+          "showInPrint": { "type": "boolean", "default": false },
+          "showInList": { "type": "boolean", "default": false }
+        }
+      },
+      "default": []
+    },
+
+    "documents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "templates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "type", "layout"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" },
+              "type": { "type": "string", "enum": ["invoice", "pre_invoice", "consignment_note", "manifest", "label", "receipt"] },
+              "layout": { "type": "string", "enum": ["standard_gst", "compact", "custom_template"], "description": "custom_template is for a template file reviewed by the team." },
+              "fields": { "type": "array", "items": { "type": "string" }, "uniqueItems": true, "description": "Core or custom field keys to print." }
+            }
+          }
+        }
+      }
+    },
+
+    "payments": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "methods": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["cash", "bank_transfer", "cheque", "upi", "card", "credit_note", "other"] },
+          "uniqueItems": true,
+          "default": ["cash", "bank_transfer", "cheque", "upi"]
+        },
+        "partyTypes": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["client", "branch", "hub", "transport_partner"] },
+          "uniqueItems": true,
+          "default": ["client", "transport_partner"]
+        }
+      }
+    },
+
+    "fleet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "costCategories": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["fuel", "wages", "maintenance", "tolls", "insurance", "other"] },
+          "uniqueItems": true,
+          "default": ["fuel", "wages", "maintenance"]
+        },
+        "manifestTypes": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["branch", "hub", "transport_partner"] },
+          "uniqueItems": true,
+          "default": ["branch", "hub"]
+        }
+      }
+    },
+
+    "proofOfDelivery": {
+      "type": "object",
+      "description": "What counts as proof that goods reached the consignee. The 'pod' key is a core field; delivery transitions require it when required is true.",
+      "additionalProperties": false,
+      "properties": {
+        "required": { "type": "boolean", "default": true, "description": "If true, a consignment cannot move to delivered without a captured POD." },
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["signature", "photo", "receiver_name", "otp", "gps_location", "timestamp"] },
+          "default": ["signature", "receiver_name", "timestamp"],
+          "description": "Items the driver must capture. 'otp' sends a one-time code to the consignee and records verification."
+        },
+        "minimumItems": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["signature", "photo", "receiver_name", "otp", "gps_location", "timestamp"] },
+          "uniqueItems": true,
+          "default": ["receiver_name", "timestamp"],
+          "description": "Items that must be present for the POD to be accepted. Subset of methods."
+        },
+        "allowPartialDelivery": { "type": "boolean", "default": true, "description": "If true, POD is captured per delivered item, not only per consignment." },
+        "allowOfflineCapture": { "type": "boolean", "default": true, "description": "Store the POD on the device and sync later when there is no network." },
+        "captureGpsAccuracyMeters": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "Reject GPS readings less precise than this." },
+        "retentionDays": { "type": "integer", "minimum": 1, "default": 3650, "description": "Keep POD images and signatures for this many days. Confirm with the client's accountant." }
+      }
+    },
+
+    "deliveryFailureReasons": {
+      "type": "array",
+      "description": "Reasons a delivery can fail. The research found no standard list, so these defaults are placeholders each client should replace.",
+      "items": {
+        "type": "object",
+        "required": ["key", "label"],
+        "additionalProperties": false,
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,31}$" },
+          "label": { "type": "string", "minLength": 1 },
+          "returnToOriginByDefault": { "type": "boolean", "default": false },
+          "chargeable": { "type": "boolean", "default": false }
+        }
+      },
+      "default": [
+        { "key": "consignee_unavailable", "label": "Consignee unavailable", "returnToOriginByDefault": false },
+        { "key": "address_not_found", "label": "Address not found", "returnToOriginByDefault": false },
+        { "key": "refused", "label": "Refused by consignee", "returnToOriginByDefault": true },
+        { "key": "payment_not_ready", "label": "Payment not ready (to-pay)", "returnToOriginByDefault": false, "chargeable": true },
+        { "key": "damaged_in_transit", "label": "Damaged in transit", "returnToOriginByDefault": true }
+      ]
+    },
+
+    "extensionHooks": {
+      "type": "array",
+      "description": "Names of custom-code hooks this tenant uses. Each name must exist in the core's list of extension points. Empty for most tenants.",
+      "items": { "type": "string", "enum": ["beforeConsignmentSave", "afterStatusChange", "calculateCharges", "validateTransition", "buildInvoice"] },
+      "uniqueItems": true,
+      "default": []
+    }
+  }
+}
